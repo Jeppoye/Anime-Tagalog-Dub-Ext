@@ -258,30 +258,12 @@ class AnimeRevivalProvider : MainAPI() {
             }
         }
 
-        suspend fun emitEmbedFallback(embedUrl: String, label: String, refererUrl: String) {
-            if (!addedUrls.add("fallback:$embedUrl")) return
-            callback.invoke(
-                newExtractorLink(
-                    source = this.name,
-                    name = "$label (Embed)",
-                    url = embedUrl,
-                    type = ExtractorLinkType.VIDEO
-                ) {
-                    this.referer = refererUrl
-                    this.quality = Qualities.Unknown.value
-                }
-            )
-            found = true
-        }
-
         suspend fun resolveAbyssCdn(abyssUrl: String, label: String) {
             val cleanAbyss = fixUrl(abyssUrl.trim())
                 .replace("\\/", "/")
                 .replace("&amp;", "&")
                 .trimEnd(',', ';', ')', ']', '"', '\'')
             if (isBlockedUrl(cleanAbyss)) return
-
-            var extractedDirect = false
 
             try {
                 val res = app.get(
@@ -298,11 +280,9 @@ class AnimeRevivalProvider : MainAPI() {
                         val lowerNested = nestedUrl.lowercase()
                         if (lowerNested.contains(".m3u8") || lowerNested.contains(".mp4")) {
                             emitDirectStream(nestedUrl, "$label (Abyss)", cleanAbyss)
-                            extractedDirect = true
                         } else if (nestedUrl != cleanAbyss && addedUrls.add(nestedUrl)) {
                             if (loadExtractor(nestedUrl, cleanAbyss, subtitleCallback, callback)) {
                                 found = true
-                                extractedDirect = true
                             }
                         }
                     }
@@ -314,7 +294,6 @@ class AnimeRevivalProvider : MainAPI() {
                     .distinct()
                     .forEach { streamUrl ->
                         emitDirectStream(streamUrl, "$label (Abyss)", cleanAbyss)
-                        extractedDirect = true
                     }
 
                 Regex("""[A-Za-z0-9+/=]{24,}""")
@@ -327,7 +306,6 @@ class AnimeRevivalProvider : MainAPI() {
                             .forEach { decodedUrl ->
                                 if (decodedUrl.contains(".m3u8", true) || decodedUrl.contains(".mp4", true)) {
                                     emitDirectStream(decodedUrl, "$label (Abyss)", cleanAbyss)
-                                    extractedDirect = true
                                 }
                             }
                     }
@@ -338,12 +316,7 @@ class AnimeRevivalProvider : MainAPI() {
             if (addedUrls.add("extractor:$cleanAbyss")) {
                 if (loadExtractor(cleanAbyss, data, subtitleCallback, callback)) {
                     found = true
-                    extractedDirect = true
                 }
-            }
-
-            if (!extractedDirect) {
-                emitEmbedFallback(cleanAbyss, "$label (Abyss)", data)
             }
         }
 
@@ -364,8 +337,6 @@ class AnimeRevivalProvider : MainAPI() {
             } else if (addedUrls.add(cleanUrl)) {
                 if (loadExtractor(cleanUrl, data, subtitleCallback, callback)) {
                     found = true
-                } else if (lower.contains("embed") || lower.contains("player") || lower.contains("stream")) {
-                    emitEmbedFallback(cleanUrl, label, data)
                 }
             }
         }
