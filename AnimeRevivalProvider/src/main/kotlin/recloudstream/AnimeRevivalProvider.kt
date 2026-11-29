@@ -86,12 +86,10 @@ class AnimeRevivalProvider : MainAPI() {
         val poster = doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim()
         val plot = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
 
-        // Iwasan ang sidebar, nav, header, footer, at widget/release sections
         doc.select(
             "nav, header, footer, aside, .sidebar, .widget, .dt_mainmeta, .related, .recommended, .popular, .menu, #arc"
         ).remove()
 
-        // Unahin ang eksaktong DooPlay season/episode container (#seasons .se-a)
         val gridElements = doc.select("#seasons .se-a a[href*=\"/episodes/\"], #serie_contenido1 a[href*=\"/episodes/\"]")
 
         val episodes = if (gridElements.isNotEmpty()) {
@@ -117,7 +115,6 @@ class AnimeRevivalProvider : MainAPI() {
                 }
             }.distinctBy { it.data }
         } else {
-            // Fallback kung iba ang layout ng series/movie page
             val contentRoot = doc.selectFirst(
                 ".entry-content, .post-body, .episode-list, .ep-list, .episodes, article, main"
             ) ?: doc
@@ -261,12 +258,30 @@ class AnimeRevivalProvider : MainAPI() {
             }
         }
 
+        suspend fun emitEmbedFallback(embedUrl: String, label: String, refererUrl: String) {
+            if (!addedUrls.add("fallback:$embedUrl")) return
+            callback.invoke(
+                newExtractorLink(
+                    source = this.name,
+                    name = "$label (Embed)",
+                    url = embedUrl,
+                    type = ExtractorLinkType.VIDEO
+                ) {
+                    this.referer = refererUrl
+                    this.quality = Qualities.Unknown.value
+                }
+            )
+            found = true
+        }
+
         suspend fun resolveAbyssCdn(abyssUrl: String, label: String) {
             val cleanAbyss = fixUrl(abyssUrl.trim())
                 .replace("\\/", "/")
                 .replace("&amp;", "&")
                 .trimEnd(',', ';', ')', ']', '"', '\'')
             if (isBlockedUrl(cleanAbyss)) return
+
+            var extractedDirect = false
 
             try {
                 val res = app.get(
@@ -277,31 +292,31 @@ class AnimeRevivalProvider : MainAPI() {
                 val body = res.text
                 val abyssDoc = res.document
 
-                // 1. Kung may direct <source> o <video> o nested <iframe> sa loob ng abysscdn page
                 abyssDoc.select("source[src], video[src], iframe[src]").forEach { el ->
                     val nestedUrl = el.attr("abs:src").ifBlank { el.attr("src") }
                     if (nestedUrl.isNotBlank() && !isBlockedUrl(nestedUrl)) {
                         val lowerNested = nestedUrl.lowercase()
                         if (lowerNested.contains(".m3u8") || lowerNested.contains(".mp4")) {
                             emitDirectStream(nestedUrl, "$label (Abyss)", cleanAbyss)
+                            extractedDirect = true
                         } else if (nestedUrl != cleanAbyss && addedUrls.add(nestedUrl)) {
                             if (loadExtractor(nestedUrl, cleanAbyss, subtitleCallback, callback)) {
                                 found = true
+                                extractedDirect = true
                             }
                         }
                     }
                 }
 
-                // 2. Hanapin ang .m3u8 o .mp4 URLs sa loob ng script/HTML ng abysscdn
                 Regex("""https?://[^\s"'<>\\)]+(?:\.m3u8|\.mp4)[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
                     .findAll(body)
                     .map { it.value.replace("\\/", "/") }
                     .distinct()
                     .forEach { streamUrl ->
                         emitDirectStream(streamUrl, "$label (Abyss)", cleanAbyss)
+                        extractedDirect = true
                     }
 
-                // 3. Subukan din ang posibleng base64 strings na may lamang stream/url
                 Regex("""[A-Za-z0-9+/=]{24,}""")
                     .findAll(body)
                     .mapNotNull { match -> decodeBase64Safe(match.value) }
@@ -312,18 +327,23 @@ class AnimeRevivalProvider : MainAPI() {
                             .forEach { decodedUrl ->
                                 if (decodedUrl.contains(".m3u8", true) || decodedUrl.contains(".mp4", true)) {
                                     emitDirectStream(decodedUrl, "$label (Abyss)", cleanAbyss)
+                                    extractedDirect = true
                                 }
                             }
                     }
             } catch (_: Exception) {
-                // Hayaan ang susunod na fallback kung ma-block o mag-timeout
+                // Hayaan ang susunod na hakbang
             }
 
-            // Subukan pa rin ang loadExtractor bilang pangalawang hakbang
             if (addedUrls.add("extractor:$cleanAbyss")) {
                 if (loadExtractor(cleanAbyss, data, subtitleCallback, callback)) {
                     found = true
+                    extractedDirect = true
                 }
+            }
+
+            if (!extractedDirect) {
+                emitEmbedFallback(cleanAbyss, "$label (Abyss)", data)
             }
         }
 
@@ -344,6 +364,8 @@ class AnimeRevivalProvider : MainAPI() {
             } else if (addedUrls.add(cleanUrl)) {
                 if (loadExtractor(cleanUrl, data, subtitleCallback, callback)) {
                     found = true
+                } else if (lower.contains("embed") || lower.contains("player") || lower.contains("stream")) {
+                    emitEmbedFallback(cleanUrl, label, data)
                 }
             }
         }
