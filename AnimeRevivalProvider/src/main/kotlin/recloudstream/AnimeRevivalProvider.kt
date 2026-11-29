@@ -1,12 +1,12 @@
 package recloudstream
 
-import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import java.util.Base64 as JavaBase64
 import org.jsoup.nodes.Document
 
 class AnimeRevivalProvider : MainAPI() {
@@ -203,7 +203,7 @@ class AnimeRevivalProvider : MainAPI() {
     private fun decodeBase64Safe(encoded: String): String? {
         return try {
             val cleaned = encoded.replace(Regex("""\s+"""), "")
-            val bytes = Base64.decode(cleaned, Base64.DEFAULT)
+            val bytes = JavaBase64.getDecoder().decode(cleaned)
             String(bytes, Charsets.UTF_8)
         } catch (_: Exception) {
             null
