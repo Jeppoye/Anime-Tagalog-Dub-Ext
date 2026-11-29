@@ -77,78 +77,105 @@ class AnimeRevivalProvider : MainAPI() {
         val rawTitle = doc.selectFirst("h1")?.text()?.trim() ?: name
         val title = rawTitle.replace(Regex("""\s*Tagalog(\s+Dub(bed)?)?$""", RegexOption.IGNORE_CASE), "").trim()
             .ifBlank { rawTitle }
-        val poster = doc.selectFirst("meta[property=og:image]")?.attr("content")
-        val plot = doc.selectFirst("meta[name=description]")?.attr("content")
+        val poster = doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim()
+        val plot = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
 
-        // Iwasan ang sidebar, nav, header, footer, at related/widget sections
-        val contentRoot = doc.selectFirst(
-            ".entry-content, .post-body, .episode-list, .ep-list, .episodes, article, main"
-        ) ?: doc
-
-        contentRoot.select(
-            "nav, header, footer, aside, .sidebar, .widget, .related, .recommended, .popular, .menu"
+        // Iwasan ang sidebar, nav, header, footer, at widget/release sections
+        doc.select(
+            "nav, header, footer, aside, .sidebar, .widget, .dt_mainmeta, .related, .recommended, .popular, .menu, #arc"
         ).remove()
 
-        val blockedKeywords = listOf(
-            "download", "other", "opening", "ending",
-            "soundtrack", "sound track", "sound trip",
-            "random videos", "requests", "register",
-            "account", "tv shows", "ost",
-            "report dead links", "tv tokyo", "updated", "chatbox"
-        )
+        // Unahin ang eksaktong DooPlay season/episode container (#seasons .se-a)
+        val gridElements = doc.select("#seasons .se-a a[href*=\"/episodes/\"], #serie_contenido1 a[href*=\"/episodes/\"]")
 
-        val seriesKeywords = title.lowercase()
-            .split(Regex("""\W+"""))
-            .filter { it.length >= 4 && it !in setOf("anime", "series", "movie", "movies", "tagalog", "dub", "dubbed") }
+        val episodes = if (gridElements.isNotEmpty()) {
+            gridElements.mapNotNull { el ->
+                val epUrl = el.attr("abs:href").trim()
+                val epText = el.text().trim()
+                if (epUrl.isBlank() || !epUrl.startsWith(mainUrl)) return@mapNotNull null
 
-        val episodes = contentRoot.select("a[href]").mapNotNull { el ->
-            val epUrl = el.attr("abs:href")
-            val epName = el.text().trim()
-            val lowerUrl = epUrl.lowercase()
-            val lowerName = epName.lowercase()
+                val epNum = epText.toIntOrNull()
+                val epName = when {
+                    epNum != null -> "Episode $epNum"
+                    epText.isNotBlank() -> epText
+                    else -> {
+                        val match = Regex("""(\d+)x(\d+)/?$""").find(epUrl)
+                        if (match != null) "Episode ${match.groupValues[2].toIntOrNull() ?: match.groupValues[2]}"
+                        else "Episode"
+                    }
+                }
 
-            val isJunkName = epName.isBlank() ||
-                epName.length <= 1 ||
-                blockedKeywords.any { lowerName.contains(it) }
-
-            // Karaniwang ibang show ang title kapag may "tagalog" sa pangalan at walang "episode"/"ep"
-            val looksLikeOtherSeries = lowerName.contains("tagalog") &&
-                !lowerName.contains("episode") &&
-                !Regex("""\bep\.?\s*\d+""", RegexOption.IGNORE_CASE).containsMatchIn(lowerName) &&
-                seriesKeywords.isNotEmpty() &&
-                seriesKeywords.none { lowerName.contains(it) }
-
-            val isNonEpisode = isJunkName ||
-                looksLikeOtherSeries ||
-                lowerUrl.contains("download") ||
-                lowerUrl.contains("soundtrack") ||
-                lowerUrl.contains("sound-trip") ||
-                lowerUrl.contains("opening") ||
-                lowerUrl.contains("ending") ||
-                lowerUrl.contains("register") ||
-                lowerUrl.contains("tv-shows")
-
-            val isBlocked = epUrl == url ||
-                epUrl == "$mainUrl/" ||
-                lowerUrl.contains("/category/") ||
-                lowerUrl.contains("/tag/") ||
-                lowerUrl.contains("/page/") ||
-                lowerName == "home" ||
-                lowerName.contains("anime movies") ||
-                lowerName.contains("anime series") ||
-                lowerName.contains("contact") ||
-                lowerName.contains("privacy") ||
-                lowerName.contains("dmca") ||
-                isNonEpisode
-
-            if (epUrl.startsWith(mainUrl) && !isBlocked) {
                 newEpisode(epUrl) {
                     this.name = epName
+                    this.episode = epNum
                 }
-            } else {
-                null
-            }
-        }.distinctBy { it.data }
+            }.distinctBy { it.data }
+        } else {
+            // Fallback kung iba ang layout ng series/movie page
+            val contentRoot = doc.selectFirst(
+                ".entry-content, .post-body, .episode-list, .ep-list, .episodes, article, main"
+            ) ?: doc
+
+            val blockedKeywords = listOf(
+                "download", "other", "opening", "ending",
+                "soundtrack", "sound track", "sound trip",
+                "random videos", "requests", "register",
+                "account", "tv shows", "ost",
+                "report dead links", "tv tokyo", "updated", "chatbox"
+            )
+
+            val seriesKeywords = title.lowercase()
+                .split(Regex("""\W+"""))
+                .filter { it.length >= 4 && it !in setOf("anime", "series", "movie", "movies", "tagalog", "dub", "dubbed") }
+
+            contentRoot.select("a[href]").mapNotNull { el ->
+                val epUrl = el.attr("abs:href").trim()
+                val epName = el.text().trim()
+                val lowerUrl = epUrl.lowercase()
+                val lowerName = epName.lowercase()
+
+                val isJunkName = epName.isBlank() ||
+                    epName.length <= 1 ||
+                    blockedKeywords.any { lowerName.contains(it) }
+
+                val looksLikeOtherSeries = lowerName.contains("tagalog") &&
+                    !lowerName.contains("episode") &&
+                    !Regex("""\bep\.?\s*\d+""", RegexOption.IGNORE_CASE).containsMatchIn(lowerName) &&
+                    seriesKeywords.isNotEmpty() &&
+                    seriesKeywords.none { lowerName.contains(it) }
+
+                val isNonEpisode = isJunkName ||
+                    looksLikeOtherSeries ||
+                    lowerUrl.contains("download") ||
+                    lowerUrl.contains("soundtrack") ||
+                    lowerUrl.contains("sound-trip") ||
+                    lowerUrl.contains("opening") ||
+                    lowerUrl.contains("ending") ||
+                    lowerUrl.contains("register") ||
+                    lowerUrl.contains("tv-shows")
+
+                val isBlocked = epUrl == url ||
+                    epUrl == "$mainUrl/" ||
+                    lowerUrl.contains("/category/") ||
+                    lowerUrl.contains("/tag/") ||
+                    lowerUrl.contains("/page/") ||
+                    lowerName == "home" ||
+                    lowerName.contains("anime movies") ||
+                    lowerName.contains("anime series") ||
+                    lowerName.contains("contact") ||
+                    lowerName.contains("privacy") ||
+                    lowerName.contains("dmca") ||
+                    isNonEpisode
+
+                if (epUrl.startsWith(mainUrl) && !isBlocked) {
+                    newEpisode(epUrl) {
+                        this.name = epName
+                    }
+                } else {
+                    null
+                }
+            }.distinctBy { it.data }
+        }
 
         return newAnimeLoadResponse(rawTitle, url, TvType.Anime) {
             this.posterUrl = poster
@@ -166,63 +193,30 @@ class AnimeRevivalProvider : MainAPI() {
         val doc = app.get(data).document
         val rawHtml = doc.html()
         var found = false
+        val addedUrls = mutableSetOf<String>()
 
-        val frameUrls = doc.select("iframe, embed, video, source").mapNotNull { el ->
-            val raw = el.attr("abs:src")
-                .ifBlank { el.attr("abs:data-src") }
-                .ifBlank { el.attr("abs:data-url") }
-                .ifBlank { el.attr("abs:data-lazy-src") }
-                .ifBlank { el.attr("src") }
-                .ifBlank { el.attr("data-src") }
-                .ifBlank { el.attr("data-url") }
-                .trim()
-            if (raw.isBlank()) null else fixUrl(raw)
-        }.distinct()
-
-        for (link in frameUrls) {
-            if (loadExtractor(link, data, subtitleCallback, callback)) {
-                found = true
+        suspend fun emitOrExtract(rawUrl: String, label: String = this.name) {
+            val cleanUrl = fixUrl(rawUrl.trim())
+                .replace("&amp;", "&")
+                .trimEnd(',', ';', ')', ']')
+            if (cleanUrl.isBlank() ||
+                cleanUrl.startsWith("javascript:", ignoreCase = true) ||
+                cleanUrl.contains("/chat", ignoreCase = true) ||
+                cleanUrl.contains("shopee.ph", ignoreCase = true) ||
+                cleanUrl.contains("popads", ignoreCase = true) ||
+                cleanUrl.contains("googlesyndication", ignoreCase = true) ||
+                !addedUrls.add(cleanUrl)
+            ) {
+                return
             }
-        }
 
-        val dataAttrUrls = doc.select("[data-src], [data-url], [data-link], [data-embed], [data-player]")
-            .mapNotNull { el ->
-                val raw = el.attr("abs:data-src")
-                    .ifBlank { el.attr("abs:data-url") }
-                    .ifBlank { el.attr("abs:data-link") }
-                    .ifBlank { el.attr("abs:data-embed") }
-                    .ifBlank { el.attr("abs:data-player") }
-                    .trim()
-                if (raw.isBlank()) null else fixUrl(raw)
-            }.distinct()
-
-        for (attrUrl in dataAttrUrls) {
-            if (loadExtractor(attrUrl, data, subtitleCallback, callback)) {
-                found = true
-            }
-        }
-
-        val regexUrls = Regex(
-            """https?://[^\s"'<>\\)]+(?:\.m3u8|\.mp4|embed|player|stream)[^\s"'<>\\)]*""",
-            RegexOption.IGNORE_CASE
-        )
-            .findAll(rawHtml)
-            .map { match ->
-                match.value
-                    .replace("\\/", "/")
-                    .replace("&amp;", "&")
-                    .trimEnd(',', ';', ')', ']')
-            }
-            .distinct()
-
-        for (mediaUrl in regexUrls) {
-            if (mediaUrl.contains(".m3u8", ignoreCase = true) || mediaUrl.contains(".mp4", ignoreCase = true)) {
+            if (cleanUrl.contains(".m3u8", ignoreCase = true) || cleanUrl.contains(".mp4", ignoreCase = true)) {
                 callback.invoke(
                     newExtractorLink(
                         source = this.name,
-                        name = this.name,
-                        url = mediaUrl,
-                        type = if (mediaUrl.contains(".m3u8", ignoreCase = true)) {
+                        name = label,
+                        url = cleanUrl,
+                        type = if (cleanUrl.contains(".m3u8", ignoreCase = true)) {
                             ExtractorLinkType.M3U8
                         } else {
                             ExtractorLinkType.VIDEO
@@ -233,10 +227,50 @@ class AnimeRevivalProvider : MainAPI() {
                     }
                 )
                 found = true
-            } else if (loadExtractor(mediaUrl, data, subtitleCallback, callback)) {
+            } else if (loadExtractor(cleanUrl, data, subtitleCallback, callback)) {
                 found = true
             }
         }
+
+        // 1. Unahin ang player container (#playex) at mga <source>, <video>, <iframe>
+        doc.select(
+            "#playex video source, #playex video, #playex iframe, .play-box-iframe source, .play-box-iframe iframe, iframe, embed, video, source"
+        ).forEach { el ->
+            val raw = el.attr("abs:src")
+                .ifBlank { el.attr("abs:data-src") }
+                .ifBlank { el.attr("abs:data-url") }
+                .ifBlank { el.attr("abs:data-lazy-src") }
+                .ifBlank { el.attr("src") }
+                .ifBlank { el.attr("data-src") }
+                .ifBlank { el.attr("data-url") }
+            if (raw.isNotBlank()) {
+                emitOrExtract(raw)
+            }
+        }
+
+        // 2. Tingnan ang mga data-* attributes sa player/embed elements
+        doc.select("[data-src], [data-url], [data-link], [data-embed], [data-player]").forEach { el ->
+            val raw = el.attr("abs:data-src")
+                .ifBlank { el.attr("abs:data-url") }
+                .ifBlank { el.attr("abs:data-link") }
+                .ifBlank { el.attr("abs:data-embed") }
+                .ifBlank { el.attr("abs:data-player") }
+            if (raw.isNotBlank()) {
+                emitOrExtract(raw)
+            }
+        }
+
+        // 3. Fallback regex para sa mga direct .mp4 / .m3u8 / embed URLs sa HTML
+        Regex(
+            """https?://[^\s"'<>\\)]+(?:\.m3u8|\.mp4|embed|player|stream)[^\s"'<>\\)]*""",
+            RegexOption.IGNORE_CASE
+        )
+            .findAll(rawHtml)
+            .map { it.value.replace("\\/", "/") }
+            .distinct()
+            .forEach { mediaUrl ->
+                emitOrExtract(mediaUrl)
+            }
 
         return found
     }
