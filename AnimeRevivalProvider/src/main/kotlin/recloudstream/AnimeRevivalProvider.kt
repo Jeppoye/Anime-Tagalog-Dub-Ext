@@ -1,5 +1,6 @@
 package recloudstream
 
+import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
@@ -15,11 +16,15 @@ class AnimeRevivalProvider : MainAPI() {
     override var lang = "tl"
     override val hasMainPage = true
 
+    private val browserHeaders = mapOf(
+        "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+    )
+
     override suspend fun getMainPage(
         page: Int,
         request: MainPageRequest
     ): HomePageResponse {
-        val doc = app.get(mainUrl).document
+        val doc = app.get(mainUrl, headers = browserHeaders).document
         val items = doc.select("a").mapNotNull { element ->
             val title = element.text().trim()
             val href = element.attr("abs:href")
@@ -39,7 +44,7 @@ class AnimeRevivalProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val doc = app.get("$mainUrl/?s=$query").document
+        val doc = app.get("$mainUrl/?s=$query", headers = browserHeaders).document
         val cleanQuery = query.trim().lowercase()
         val blockedTitles = setOf(
             "home", "anime movies", "anime series",
@@ -74,7 +79,7 @@ class AnimeRevivalProvider : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val doc = app.get(url).document
+        val doc = app.get(url, headers = browserHeaders).document
         val rawTitle = doc.selectFirst("h1")?.text()?.trim() ?: name
         val title = rawTitle.replace(Regex("""\s*Tagalog(\s+Dub(bed)?)?$""", RegexOption.IGNORE_CASE), "").trim()
             .ifBlank { rawTitle }
@@ -195,51 +200,151 @@ class AnimeRevivalProvider : MainAPI() {
         return name
     }
 
+    private fun decodeBase64Safe(encoded: String): String? {
+        return try {
+            val cleaned = encoded.replace(Regex("""\s+"""), "")
+            val bytes = Base64.decode(cleaned, Base64.DEFAULT)
+            String(bytes, Charsets.UTF_8)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val doc = app.get(data).document
+        val doc = app.get(data, headers = browserHeaders).document
         val rawHtml = doc.html()
         var found = false
         val addedUrls = mutableSetOf<String>()
 
-        suspend fun emitOrExtract(rawUrl: String, label: String = this.name) {
-            val cleanUrl = fixUrl(rawUrl.trim())
-                .replace("&amp;", "&")
-                .trimEnd(',', ';', ')', ']')
-            if (cleanUrl.isBlank() ||
-                cleanUrl.startsWith("javascript:", ignoreCase = true) ||
-                cleanUrl.contains("/chat", ignoreCase = true) ||
-                cleanUrl.contains("shopee.ph", ignoreCase = true) ||
-                cleanUrl.contains("popads", ignoreCase = true) ||
-                cleanUrl.contains("googlesyndication", ignoreCase = true) ||
-                !addedUrls.add(cleanUrl)
-            ) {
-                return
-            }
+        fun isBlockedUrl(url: String): Boolean {
+            val lower = url.lowercase()
+            return url.isBlank() ||
+                lower.startsWith("javascript:") ||
+                lower.contains("/chat") ||
+                lower.contains("shopee.ph") ||
+                lower.contains("popads") ||
+                lower.contains("googlesyndication") ||
+                lower.contains("doubleclick") ||
+                lower.contains("adserver")
+        }
 
-            if (cleanUrl.contains(".m3u8", ignoreCase = true) || cleanUrl.contains(".mp4", ignoreCase = true)) {
+        suspend fun emitDirectStream(rawUrl: String, label: String, refererUrl: String) {
+            val cleanUrl = fixUrl(rawUrl.trim())
+                .replace("\\/", "/")
+                .replace("&amp;", "&")
+                .trimEnd(',', ';', ')', ']', '"', '\'')
+            if (isBlockedUrl(cleanUrl) || !addedUrls.add(cleanUrl)) return
+
+            val lower = cleanUrl.lowercase()
+            if (lower.contains(".m3u8") || lower.contains(".mp4")) {
                 callback.invoke(
                     newExtractorLink(
                         source = this.name,
                         name = label,
                         url = cleanUrl,
-                        type = if (cleanUrl.contains(".m3u8", ignoreCase = true)) {
+                        type = if (lower.contains(".m3u8")) {
                             ExtractorLinkType.M3U8
                         } else {
                             ExtractorLinkType.VIDEO
                         }
                     ) {
-                        this.referer = data
+                        this.referer = refererUrl
                         this.quality = Qualities.Unknown.value
                     }
                 )
                 found = true
-            } else if (loadExtractor(cleanUrl, data, subtitleCallback, callback)) {
-                found = true
+            }
+        }
+
+        suspend fun resolveAbyssCdn(abyssUrl: String, label: String) {
+            val cleanAbyss = fixUrl(abyssUrl.trim())
+                .replace("\\/", "/")
+                .replace("&amp;", "&")
+                .trimEnd(',', ';', ')', ']', '"', '\'')
+            if (isBlockedUrl(cleanAbyss)) return
+
+            try {
+                val res = app.get(
+                    cleanAbyss,
+                    referer = data,
+                    headers = browserHeaders + mapOf("Referer" to data)
+                )
+                val body = res.text
+                val abyssDoc = res.document
+
+                // 1. Kung may direct <source> o <video> o nested <iframe> sa loob ng abysscdn page
+                abyssDoc.select("source[src], video[src], iframe[src]").forEach { el ->
+                    val nestedUrl = el.attr("abs:src").ifBlank { el.attr("src") }
+                    if (nestedUrl.isNotBlank() && !isBlockedUrl(nestedUrl)) {
+                        val lowerNested = nestedUrl.lowercase()
+                        if (lowerNested.contains(".m3u8") || lowerNested.contains(".mp4")) {
+                            emitDirectStream(nestedUrl, "$label (Abyss)", cleanAbyss)
+                        } else if (nestedUrl != cleanAbyss && addedUrls.add(nestedUrl)) {
+                            if (loadExtractor(nestedUrl, cleanAbyss, subtitleCallback, callback)) {
+                                found = true
+                            }
+                        }
+                    }
+                }
+
+                // 2. Hanapin ang .m3u8 o .mp4 URLs sa loob ng script/HTML ng abysscdn
+                Regex("""https?://[^\s"'<>\\)]+(?:\.m3u8|\.mp4)[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
+                    .findAll(body)
+                    .map { it.value.replace("\\/", "/") }
+                    .distinct()
+                    .forEach { streamUrl ->
+                        emitDirectStream(streamUrl, "$label (Abyss)", cleanAbyss)
+                    }
+
+                // 3. Subukan din ang posibleng base64 strings na may lamang stream/url
+                Regex("""[A-Za-z0-9+/=]{24,}""")
+                    .findAll(body)
+                    .mapNotNull { match -> decodeBase64Safe(match.value) }
+                    .forEach { decoded ->
+                        Regex("""https?://[^\s"'<>\\)]+(?:\.m3u8|\.mp4|http)[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
+                            .findAll(decoded)
+                            .map { it.value.replace("\\/", "/") }
+                            .forEach { decodedUrl ->
+                                if (decodedUrl.contains(".m3u8", true) || decodedUrl.contains(".mp4", true)) {
+                                    emitDirectStream(decodedUrl, "$label (Abyss)", cleanAbyss)
+                                }
+                            }
+                    }
+            } catch (_: Exception) {
+                // Hayaan ang susunod na fallback kung ma-block o mag-timeout
+            }
+
+            // Subukan pa rin ang loadExtractor bilang pangalawang hakbang
+            if (addedUrls.add("extractor:$cleanAbyss")) {
+                if (loadExtractor(cleanAbyss, data, subtitleCallback, callback)) {
+                    found = true
+                }
+            }
+        }
+
+        suspend fun emitOrExtract(rawUrl: String, label: String = this.name) {
+            val cleanUrl = fixUrl(rawUrl.trim())
+                .replace("\\/", "/")
+                .replace("&amp;", "&")
+                .trimEnd(',', ';', ')', ']', '"', '\'')
+            if (isBlockedUrl(cleanUrl)) return
+
+            val lower = cleanUrl.lowercase()
+            if (lower.contains(".m3u8") || lower.contains(".mp4")) {
+                emitDirectStream(cleanUrl, label, data)
+            } else if (lower.contains("abysscdn")) {
+                if (addedUrls.add("abyss:$cleanUrl")) {
+                    resolveAbyssCdn(cleanUrl, label)
+                }
+            } else if (addedUrls.add(cleanUrl)) {
+                if (loadExtractor(cleanUrl, data, subtitleCallback, callback)) {
+                    found = true
+                }
             }
         }
 
@@ -272,7 +377,7 @@ class AnimeRevivalProvider : MainAPI() {
             }
         }
 
-        // 3. Fallback regex para sa mga direct .mp4 / .m3u8 / embed / host URLs sa HTML
+        // 3. Fallback regex para sa mga direct .mp4 / .m3u8 / abysscdn / embed URLs sa HTML
         Regex(
             """https?://[^\s"'<>\\)]+(?:\.m3u8|\.mp4|abysscdn|embed|player|stream)[^\s"'<>\\)]*""",
             RegexOption.IGNORE_CASE
