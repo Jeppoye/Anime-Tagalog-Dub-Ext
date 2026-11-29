@@ -6,6 +6,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import org.jsoup.nodes.Document
 
 class AnimeRevivalProvider : MainAPI() {
     override var mainUrl = "https://animerevival.xyz"
@@ -184,6 +185,16 @@ class AnimeRevivalProvider : MainAPI() {
         }
     }
 
+    private fun extractServerLabel(doc: Document, optionId: String?): String {
+        if (!optionId.isNullOrBlank()) {
+            val tabText = doc.selectFirst("a.options[href=\"#$optionId\"], ul.sourceslist a[href=\"#$optionId\"]")
+                ?.text()
+                ?.trim()
+            if (!tabText.isNullOrBlank()) return "$name - $tabText"
+        }
+        return name
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -232,9 +243,9 @@ class AnimeRevivalProvider : MainAPI() {
             }
         }
 
-        // 1. Unahin ang player container (#playex) at mga <source>, <video>, <iframe>
+        // 1. Unahin ang direktang player iframe/video/source sa #playex / .playex / .play-box-iframe
         doc.select(
-            "#playex video source, #playex video, #playex iframe, .play-box-iframe source, .play-box-iframe iframe, iframe, embed, video, source"
+            "#playex .playex .play-box-iframe iframe, #playex .playex iframe, #playex iframe, .play-box-iframe iframe, #playex video source, #playex video, .play-box-iframe source, iframe, embed, video, source"
         ).forEach { el ->
             val raw = el.attr("abs:src")
                 .ifBlank { el.attr("abs:data-src") }
@@ -244,7 +255,8 @@ class AnimeRevivalProvider : MainAPI() {
                 .ifBlank { el.attr("data-src") }
                 .ifBlank { el.attr("data-url") }
             if (raw.isNotBlank()) {
-                emitOrExtract(raw)
+                val optionId = el.parents().firstOrNull { it.id().startsWith("option-") }?.id()
+                emitOrExtract(raw, extractServerLabel(doc, optionId))
             }
         }
 
@@ -260,9 +272,9 @@ class AnimeRevivalProvider : MainAPI() {
             }
         }
 
-        // 3. Fallback regex para sa mga direct .mp4 / .m3u8 / embed URLs sa HTML
+        // 3. Fallback regex para sa mga direct .mp4 / .m3u8 / embed / host URLs sa HTML
         Regex(
-            """https?://[^\s"'<>\\)]+(?:\.m3u8|\.mp4|embed|player|stream)[^\s"'<>\\)]*""",
+            """https?://[^\s"'<>\\)]+(?:\.m3u8|\.mp4|abysscdn|embed|player|stream)[^\s"'<>\\)]*""",
             RegexOption.IGNORE_CASE
         )
             .findAll(rawHtml)
