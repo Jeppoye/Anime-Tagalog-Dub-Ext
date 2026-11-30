@@ -345,32 +345,36 @@ class SenpaiTambayanProvider : MainAPI() {
                                 app.get(
                                     videoUrl,
                                     referer = cleanUrl,
-                                    headers = browserHeaders
+                                    headers = browserHeaders + ("Referer" to "https://www.senpaitambayan.online/")
                                 ).text
                             } catch (_: Exception) {
                                 ""
                             }
 
-                            val directMatches = Regex(
-                                """https?://[^\s"'<>\\]+(?:\.mp4|\.m3u8)[^\s"'<>\\]*""",
+                            val unescapedBody = body
+                                .replace("\\u003d", "=")
+                                .replace("\\u0026", "&")
+                                .replace("\\/", "/")
+                                .replace("&amp;", "&")
+
+                            val streamMatches = Regex(
+                                """https?://[^\s"'<>\\]+(?:googlevideo\.com|blogger\.com|\.mp4|\.m3u8)[^\s"'<>\\]*""",
                                 RegexOption.IGNORE_CASE
                             )
-                                .findAll(body)
-                                .map { it.value.replace("\\/", "/").replace("&amp;", "&") }
+                                .findAll(unescapedBody)
+                                .map { it.value.trim().trimEnd('"', '\'', ',', ';', ')', ']') }
+                                .filter { !isStaticImageLink(it) && !it.contains("video.g?token=", ignoreCase = true) }
                                 .distinct()
 
-                            for (streamUrl in directMatches) {
-                                if (!isStaticImageLink(streamUrl) && addedUrls.add(streamUrl)) {
+                            for (streamUrl in streamMatches) {
+                                if (addedUrls.add(streamUrl)) {
+                                    val isM3u8 = streamUrl.contains(".m3u8", ignoreCase = true)
                                     callback.invoke(
                                         newExtractorLink(
                                             source = this.name,
                                             name = "${this.name} - $epLabel ($serverLabel)",
                                             url = streamUrl,
-                                            type = if (streamUrl.contains(".m3u8", ignoreCase = true)) {
-                                                ExtractorLinkType.M3U8
-                                            } else {
-                                                ExtractorLinkType.VIDEO
-                                            }
+                                            type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                                         ) {
                                             this.referer = videoUrl
                                             this.quality = Qualities.Unknown.value
