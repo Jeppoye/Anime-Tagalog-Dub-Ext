@@ -362,7 +362,19 @@ class SenpaiTambayanProvider : MainAPI() {
                         )
                             .findAll(decodedBody)
                             .map { it.value.trim().trimEnd('"', '\'', ',', ';', ')', ']', '\\') }
-                            .filter { it.contains("googlevideo.com/videoplayback", ignoreCase = true) }
+                            .filter { candidate ->
+                                val lower = candidate.lowercase()
+                                val isUnsupportedContainer = lower.contains("mime=video/x-flv") ||
+                                    lower.contains("mime%3dvideo%2fx-flv") ||
+                                    lower.contains("mime=video/3gpp") ||
+                                    lower.contains("mime%3dvideo%2f3gpp") ||
+                                    lower.contains("itag=5&") ||
+                                    lower.contains("itag=13&") ||
+                                    lower.contains("itag=34&") ||
+                                    lower.contains("itag=35&")
+                                candidate.contains("googlevideo.com/videoplayback", ignoreCase = true) &&
+                                    !isUnsupportedContainer
+                            }
                             .distinct()
                             .toList()
 
@@ -372,13 +384,10 @@ class SenpaiTambayanProvider : MainAPI() {
                                     val qualityLabel = Regex("""[?&]itag=(\d+)""")
                                         .find(streamUrl)?.groupValues?.get(1)?.let { itag ->
                                             when (itag) {
-                                                "35" -> "480p"
-                                                "18", "34" -> "360p"
-                                                "5" -> "240p"
-                                                "13" -> "144p"
+                                                "18" -> "360p MP4"
                                                 else -> "itag $itag"
                                             }
-                                        } ?: "Auto"
+                                        } ?: "MP4"
 
                                     callback.invoke(
                                         newExtractorLink(
@@ -388,7 +397,7 @@ class SenpaiTambayanProvider : MainAPI() {
                                             type = ExtractorLinkType.VIDEO
                                         ) {
                                             this.referer = "https://www.blogger.com/"
-                                            this.quality = Qualities.Unknown.value
+                                            this.quality = Qualities.P360.value
                                         }
                                     )
                                     found = true
