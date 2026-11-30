@@ -340,6 +340,45 @@ class SenpaiTambayanProvider : MainAPI() {
                         )
                         if (extracted) {
                             found = true
+                        } else {
+                            val body = try {
+                                app.get(
+                                    videoUrl,
+                                    referer = cleanUrl,
+                                    headers = browserHeaders
+                                ).text
+                            } catch (_: Exception) {
+                                ""
+                            }
+
+                            val directMatches = Regex(
+                                """https?://[^\s"'<>\\]+(?:\.mp4|\.m3u8)[^\s"'<>\\]*""",
+                                RegexOption.IGNORE_CASE
+                            )
+                                .findAll(body)
+                                .map { it.value.replace("\\/", "/").replace("&amp;", "&") }
+                                .distinct()
+
+                            for (streamUrl in directMatches) {
+                                if (!isStaticImageLink(streamUrl) && addedUrls.add(streamUrl)) {
+                                    callback.invoke(
+                                        newExtractorLink(
+                                            source = this.name,
+                                            name = "${this.name} - $epLabel ($serverLabel)",
+                                            url = streamUrl,
+                                            type = if (streamUrl.contains(".m3u8", ignoreCase = true)) {
+                                                ExtractorLinkType.M3U8
+                                            } else {
+                                                ExtractorLinkType.VIDEO
+                                            }
+                                        ) {
+                                            this.referer = videoUrl
+                                            this.quality = Qualities.Unknown.value
+                                        }
+                                    )
+                                    found = true
+                                }
+                            }
                         }
                     }
                 }
