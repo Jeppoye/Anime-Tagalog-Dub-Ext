@@ -8,7 +8,7 @@ import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.jsoup.nodes.Document
 import java.util.Base64 as JavaBase64
 
-class AnimeRevivalProvider : MainAPI() {
+class SenpaiTambayanProvider : MainAPI() {
     override var mainUrl = "https://www.senpaitambayan.online"
     override var name = "SenpaiTambayan"
     override val supportedTypes = setOf(TvType.Anime)
