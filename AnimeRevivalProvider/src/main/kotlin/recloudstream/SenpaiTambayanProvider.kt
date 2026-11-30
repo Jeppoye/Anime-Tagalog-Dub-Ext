@@ -4,6 +4,7 @@ import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
+import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -263,6 +264,12 @@ class SenpaiTambayanProvider : MainAPI() {
         }
     }
 
+    private fun isStaticImageLink(url: String): Boolean {
+        val lower = url.lowercase()
+        if (lower.contains("blogger.googleusercontent.com/img/")) return true
+        return Regex("""\.(png|jpe?g|webp|gif)(\?|$)""").containsMatchIn(lower)
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -286,32 +293,56 @@ class SenpaiTambayanProvider : MainAPI() {
 
         targetOptions.forEach { option ->
             val epLabel = option.text().trim().ifEmpty { "Episode ${option.attr("value").trim()}" }
-            val videoUrl = option.attr("data-server2")
-                .trim()
-                .replace("\\/", "/")
-                .replace("&amp;", "&")
+            val candidates = listOf(
+                "Server 1" to option.attr("data-server1"),
+                "Server 2" to option.attr("data-server2")
+            )
 
-            val isValidVideo = videoUrl.startsWith("http", ignoreCase = true) &&
-                !videoUrl.equals("LINK1", ignoreCase = true) &&
-                (videoUrl.contains(".mp4", ignoreCase = true) || videoUrl.contains(".m3u8", ignoreCase = true))
+            candidates.forEach { (serverLabel, rawAttr) ->
+                val videoUrl = rawAttr
+                    .trim()
+                    .replace("\\/", "/")
+                    .replace("&amp;", "&")
 
-            if (isValidVideo && addedUrls.add(videoUrl)) {
-                callback.invoke(
-                    newExtractorLink(
-                        source = this.name,
-                        name = "${this.name} - $epLabel",
-                        url = videoUrl,
-                        type = if (videoUrl.contains(".m3u8", ignoreCase = true)) {
-                            ExtractorLinkType.M3U8
-                        } else {
-                            ExtractorLinkType.VIDEO
+                val isInvalid = videoUrl.isEmpty() ||
+                    videoUrl.equals("LINK1", ignoreCase = true) ||
+                    videoUrl.matches(Regex("""^X+$""", RegexOption.IGNORE_CASE)) ||
+                    !videoUrl.startsWith("http", ignoreCase = true) ||
+                    isStaticImageLink(videoUrl)
+
+                if (!isInvalid && addedUrls.add(videoUrl)) {
+                    val isDirectStream = videoUrl.contains(".m3u8", ignoreCase = true) ||
+                        videoUrl.contains(".mp4", ignoreCase = true)
+
+                    if (isDirectStream) {
+                        callback.invoke(
+                            newExtractorLink(
+                                source = this.name,
+                                name = "${this.name} - $epLabel ($serverLabel)",
+                                url = videoUrl,
+                                type = if (videoUrl.contains(".m3u8", ignoreCase = true)) {
+                                    ExtractorLinkType.M3U8
+                                } else {
+                                    ExtractorLinkType.VIDEO
+                                }
+                            ) {
+                                this.referer = cleanUrl
+                                this.quality = Qualities.Unknown.value
+                            }
+                        )
+                        found = true
+                    } else {
+                        val extracted = loadExtractor(
+                            url = videoUrl,
+                            referer = cleanUrl,
+                            subtitleCallback = subtitleCallback,
+                            callback = callback
+                        )
+                        if (extracted) {
+                            found = true
                         }
-                    ) {
-                        this.referer = cleanUrl
-                        this.quality = Qualities.Unknown.value
                     }
-                )
-                found = true
+                }
             }
         }
 
