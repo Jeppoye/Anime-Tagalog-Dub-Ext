@@ -8,6 +8,7 @@ import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.net.URLEncoder
 import java.util.Base64 as JavaBase64
 
 class SenpaiTambayanProvider : MainAPI() {
@@ -63,26 +64,58 @@ class SenpaiTambayanProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val doc = app.get("$mainUrl/?s=$query", headers = browserHeaders).document
         val cleanQuery = query.trim().lowercase()
+        if (cleanQuery.isEmpty()) return emptyList()
+
+        val encodedQuery = try {
+            URLEncoder.encode(cleanQuery, "UTF-8")
+        } catch (_: Exception) {
+            cleanQuery
+        }
+
+        val doc = app.get("$mainUrl/?s=$encodedQuery", headers = browserHeaders).document
         val blockedTitles = setOf(
             "home", "anime movies", "anime series",
             "contact", "about", "privacy policy", "dmca"
         )
 
+        val normalizedQuery = cleanQuery.replace(Regex("""[^a-z0-9]+"""), " ").trim()
+        val queryTokens = normalizedQuery.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+
         return doc.select("a[href]").mapNotNull { el ->
-            val title = el.text().trim()
+            val rawText = el.text().trim()
+            val altText = el.selectFirst("img")?.attr("alt")?.trim().orEmpty()
+            val titleAttr = el.attr("title").trim()
+            val title = when {
+                rawText.isNotEmpty() -> rawText
+                titleAttr.isNotEmpty() -> titleAttr
+                altText.isNotEmpty() -> altText
+                else -> ""
+            }
             val href = el.attr("abs:href").trim()
-            val isBlockedUrl = href.contains("/category/") ||
-                href.contains("/tag/") ||
-                href.contains("/page/")
+            val lowerHref = href.lowercase()
+
+            val isBlockedUrl = lowerHref.contains("/category/") ||
+                lowerHref.contains("/tag/") ||
+                lowerHref.contains("/page/") ||
+                lowerHref.contains("/author/")
             val isBlockedTitle = title.isEmpty() ||
                 blockedTitles.any { title.equals(it, ignoreCase = true) }
-            val matchesQuery = title.lowercase().contains(cleanQuery) ||
-                href.lowercase().contains(cleanQuery)
 
-            if (title.isNotEmpty() &&
-                href.startsWith(mainUrl) &&
+            val normalizedTitle = title.lowercase().replace(Regex("""[^a-z0-9]+"""), " ").trim()
+            val normalizedHref = lowerHref.replace(Regex("""[^a-z0-9]+"""), " ").trim()
+
+            val matchesQuery = title.lowercase().contains(cleanQuery) ||
+                lowerHref.contains(cleanQuery) ||
+                (normalizedQuery.isNotEmpty() && (
+                    normalizedTitle.contains(normalizedQuery) ||
+                        normalizedHref.contains(normalizedQuery) ||
+                        queryTokens.all { token ->
+                            normalizedTitle.contains(token) || normalizedHref.contains(token)
+                        }
+                    ))
+
+            if (href.startsWith(mainUrl) &&
                 href != "$mainUrl/" &&
                 !isBlockedUrl &&
                 !isBlockedTitle &&
