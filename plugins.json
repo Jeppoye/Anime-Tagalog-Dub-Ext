@@ -1,0 +1,24 @@
+[
+    {
+        "iconUrl": "https://www.google.com/s2/favicons?domain=senpaitambayan.online&sz=%size%",
+        "jarFileSize": 81469,
+        "fileHash": "sha256-8407633b43f4632a271d0d132c6e2388b222f492916e6902b6aa916996974ad5",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/Jeppoye/Anime-Tagalog-Dub-Ext",
+        "fileSize": 28152,
+        "status": 1,
+        "authors": [
+            "JeppoyeTelenCagnaan"
+        ],
+        "tvTypes": [
+            "Anime"
+        ],
+        "version": 1,
+        "internalName": "AnimeRevivalProvider",
+        "jarUrl": "https://raw.githubusercontent.com/Jeppoye/Anime-Tagalog-Dub-Ext/builds/AnimeRevivalProvider.jar",
+        "description": "Watch Tagalog-dubbed anime from SenpaiTambayan",
+        "url": "https://raw.githubusercontent.com/Jeppoye/Anime-Tagalog-Dub-Ext/builds/AnimeRevivalProvider.cs3",
+        "name": "AnimeRevivalProvider",
+        "jarHash": "sha256-79d2681903eeabc7aff2e4131f03160ffa5535711256e46c5534d42319ee098e"
+    }
+]
