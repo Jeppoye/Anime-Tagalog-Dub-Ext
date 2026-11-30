@@ -6,6 +6,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 import java.util.Base64 as JavaBase64
 
 class SenpaiTambayanProvider : MainAPI() {
@@ -19,6 +20,24 @@ class SenpaiTambayanProvider : MainAPI() {
         "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
     )
 
+    private fun resolvePosterUrl(element: Element): String? {
+        val candidates = listOfNotNull(
+            element.selectFirst("img"),
+            element.parent()?.selectFirst("img"),
+            element.closest("figure, section, article, .post, .bookItem, li, div")?.selectFirst("img")
+        )
+        for (img in candidates) {
+            val url = img.attr("abs:src").trim()
+                .ifEmpty { img.attr("abs:data-src").trim() }
+                .ifEmpty { img.attr("data-src").trim() }
+                .ifEmpty { img.attr("src").trim() }
+            if (url.isNotEmpty() && !url.startsWith("data:image")) {
+                return if (url.startsWith("//")) "https:$url" else url
+            }
+        }
+        return null
+    }
+
     override suspend fun getMainPage(
         page: Int,
         request: MainPageRequest
@@ -26,10 +45,10 @@ class SenpaiTambayanProvider : MainAPI() {
         val doc = app.get(mainUrl, headers = browserHeaders).document
         val items = doc.select("a").mapNotNull { element ->
             val title = element.text().trim()
-            val href = element.attr("abs:href")
+            val href = element.attr("abs:href").trim()
             if (title.isNotEmpty() && href.startsWith(mainUrl) && href != "$mainUrl/") {
                 newAnimeSearchResponse(title, href, TvType.Anime) {
-                    posterUrl = element.selectFirst("img")?.attr("abs:src")
+                    posterUrl = resolvePosterUrl(element)
                 }
             } else {
                 null
@@ -52,7 +71,7 @@ class SenpaiTambayanProvider : MainAPI() {
 
         return doc.select("a[href]").mapNotNull { el ->
             val title = el.text().trim()
-            val href = el.attr("abs:href")
+            val href = el.attr("abs:href").trim()
             val isBlockedUrl = href.contains("/category/") ||
                 href.contains("/tag/") ||
                 href.contains("/page/")
@@ -69,7 +88,7 @@ class SenpaiTambayanProvider : MainAPI() {
                 matchesQuery
             ) {
                 newAnimeSearchResponse(title, href, TvType.Anime) {
-                    posterUrl = el.selectFirst("img")?.attr("abs:src")
+                    posterUrl = resolvePosterUrl(el)
                 }
             } else {
                 null
@@ -79,23 +98,28 @@ class SenpaiTambayanProvider : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse {
         val doc = app.get(url, headers = browserHeaders).document
-        val rawTitle = doc.selectFirst("h1")?.text()?.trim() ?: name
+        val rawTitle = doc.selectFirst("h1, h2.post-title, .entry-title")?.text()?.trim()
+            ?.ifBlank { doc.title().substringBefore(" - ").trim() }
+            ?: name
         val title = rawTitle.replace(Regex("""\s*Tagalog(\s+Dub(bed)?)?$""", RegexOption.IGNORE_CASE), "").trim()
             .ifBlank { rawTitle }
         val poster = doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim()
+            ?.ifBlank { doc.selectFirst(".post-body img, .entry-content img, img")?.attr("abs:src")?.trim() }
         val plot = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
 
         doc.select(
             "nav, header, footer, aside, .sidebar, .widget, .dt_mainmeta, .related, .recommended, .popular, .menu, #arc"
         ).remove()
 
-        val gridElements = doc.select("#seasons .se-a a[href*=\"/episodes/\"], #serie_contenido1 a[href*=\"/episodes/\"]")
+        val gridElements = doc.select(
+            "#seasons .se-a a[href*=\"/episodes/\"], #serie_contenido1 a[href*=\"/episodes/\"], #myUL a[href], .series-chapterlist a[href], .ep-item a[href]"
+        )
 
-        val episodes = if (gridElements.isNotEmpty()) {
+        val parsedEpisodes = if (gridElements.isNotEmpty()) {
             gridElements.mapNotNull { el ->
                 val epUrl = el.attr("abs:href").trim()
                 val epText = el.text().trim()
-                if (epUrl.isBlank() || !epUrl.startsWith(mainUrl)) return@mapNotNull null
+                if (epUrl.isBlank() || !epUrl.startsWith("http")) return@mapNotNull null
 
                 val epNum = epText.toIntOrNull()
                 val epName = when {
@@ -169,7 +193,7 @@ class SenpaiTambayanProvider : MainAPI() {
                     lowerName.contains("dmca") ||
                     isNonEpisode
 
-                if (epUrl.startsWith(mainUrl) && !isBlocked) {
+                if (epUrl.startsWith("http") && !isBlocked) {
                     newEpisode(epUrl) {
                         this.name = epName
                     }
@@ -177,6 +201,14 @@ class SenpaiTambayanProvider : MainAPI() {
                     null
                 }
             }.distinctBy { it.data }
+        }
+
+        val episodes = parsedEpisodes.ifEmpty {
+            listOf(
+                newEpisode(url) {
+                    this.name = title
+                }
+            )
         }
 
         return newAnimeLoadResponse(rawTitle, url, TvType.Anime) {
