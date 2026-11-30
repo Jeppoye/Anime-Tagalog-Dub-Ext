@@ -327,6 +327,7 @@ class SenpaiTambayanProvider : MainAPI() {
                                 }
                             ) {
                                 this.referer = cleanUrl
+                                this.headers = browserHeaders + ("Referer" to cleanUrl)
                                 this.quality = Qualities.Unknown.value
                             }
                         )
@@ -364,16 +365,16 @@ class SenpaiTambayanProvider : MainAPI() {
                             .map { it.value.trim().trimEnd('"', '\'', ',', ';', ')', ']', '\\') }
                             .filter { candidate ->
                                 val lower = candidate.lowercase()
-                                val isUnsupportedContainer = lower.contains("mime=video/x-flv") ||
+                                val isMp4 = lower.contains("mime=video/mp4") ||
+                                    lower.contains("mime%3dvideo%2fmp4") ||
+                                    Regex("""[?&]itag=18(?:&|$)""").containsMatchIn(lower)
+                                val isUnsupported = lower.contains("mime=video/x-flv") ||
                                     lower.contains("mime%3dvideo%2fx-flv") ||
                                     lower.contains("mime=video/3gpp") ||
-                                    lower.contains("mime%3dvideo%2f3gpp") ||
-                                    lower.contains("itag=5&") ||
-                                    lower.contains("itag=13&") ||
-                                    lower.contains("itag=34&") ||
-                                    lower.contains("itag=35&")
+                                    lower.contains("mime%3dvideo%2f3gpp")
                                 candidate.contains("googlevideo.com/videoplayback", ignoreCase = true) &&
-                                    !isUnsupportedContainer
+                                    isMp4 &&
+                                    !isUnsupported
                             }
                             .distinct()
                             .toList()
@@ -381,22 +382,15 @@ class SenpaiTambayanProvider : MainAPI() {
                         if (playbackMatches.isNotEmpty()) {
                             for (streamUrl in playbackMatches) {
                                 if (addedUrls.add(streamUrl)) {
-                                    val qualityLabel = Regex("""[?&]itag=(\d+)""")
-                                        .find(streamUrl)?.groupValues?.get(1)?.let { itag ->
-                                            when (itag) {
-                                                "18" -> "360p MP4"
-                                                else -> "itag $itag"
-                                            }
-                                        } ?: "MP4"
-
                                     callback.invoke(
                                         newExtractorLink(
                                             source = this.name,
-                                            name = "${this.name} - $epLabel ($serverLabel · $qualityLabel)",
+                                            name = "${this.name} - $epLabel ($serverLabel · 360p MP4)",
                                             url = streamUrl,
                                             type = ExtractorLinkType.VIDEO
                                         ) {
                                             this.referer = "https://www.blogger.com/"
+                                            this.headers = browserHeaders + ("Referer" to "https://www.blogger.com/")
                                             this.quality = Qualities.P360.value
                                         }
                                     )
