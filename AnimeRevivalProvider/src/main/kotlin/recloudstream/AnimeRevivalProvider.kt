@@ -4,14 +4,13 @@ import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
-import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
-import java.util.Base64 as JavaBase64
 import org.jsoup.nodes.Document
+import java.util.Base64 as JavaBase64
 
 class AnimeRevivalProvider : MainAPI() {
-    override var mainUrl = "https://animerevival.xyz"
-    override var name = "Anime Revival"
+    override var mainUrl = "https://www.senpaitambayan.online"
+    override var name = "SenpaiTambayan"
     override val supportedTypes = setOf(TvType.Anime)
     override var lang = "tl"
     override val hasMainPage = true
@@ -214,173 +213,39 @@ class AnimeRevivalProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val doc = app.get(data, headers = browserHeaders).document
-        val rawHtml = doc.html()
-        var found = false
         val addedUrls = mutableSetOf<String>()
+        var found = false
 
-        fun isBlockedUrl(url: String): Boolean {
-            val lower = url.lowercase()
-            return url.isBlank() ||
-                lower.startsWith("javascript:") ||
-                lower.contains("/chat") ||
-                lower.contains("shopee.ph") ||
-                lower.contains("popads") ||
-                lower.contains("googlesyndication") ||
-                lower.contains("doubleclick") ||
-                lower.contains("adserver")
-        }
-
-        suspend fun emitDirectStream(rawUrl: String, label: String, refererUrl: String) {
-            val cleanUrl = fixUrl(rawUrl.trim())
+        doc.select("#episode-select option").forEach { option ->
+            val epLabel = option.text().trim().ifEmpty { "Episode ${option.attr("value").trim()}" }
+            val videoUrl = option.attr("data-server2")
+                .trim()
                 .replace("\\/", "/")
                 .replace("&amp;", "&")
-                .trimEnd(',', ';', ')', ']', '"', '\'')
-            if (isBlockedUrl(cleanUrl) || !addedUrls.add(cleanUrl)) return
 
-            val lower = cleanUrl.lowercase()
-            if (lower.contains(".m3u8") || lower.contains(".mp4")) {
+            val isValidVideo = videoUrl.startsWith("http", ignoreCase = true) &&
+                !videoUrl.equals("LINK1", ignoreCase = true) &&
+                (videoUrl.contains(".mp4", ignoreCase = true) || videoUrl.contains(".m3u8", ignoreCase = true))
+
+            if (isValidVideo && addedUrls.add(videoUrl)) {
                 callback.invoke(
                     newExtractorLink(
                         source = this.name,
-                        name = label,
-                        url = cleanUrl,
-                        type = if (lower.contains(".m3u8")) {
+                        name = "${this.name} - $epLabel",
+                        url = videoUrl,
+                        type = if (videoUrl.contains(".m3u8", ignoreCase = true)) {
                             ExtractorLinkType.M3U8
                         } else {
                             ExtractorLinkType.VIDEO
                         }
                     ) {
-                        this.referer = refererUrl
+                        this.referer = data
                         this.quality = Qualities.Unknown.value
                     }
                 )
                 found = true
             }
         }
-
-        suspend fun resolveAbyssCdn(abyssUrl: String, label: String) {
-            val cleanAbyss = fixUrl(abyssUrl.trim())
-                .replace("\\/", "/")
-                .replace("&amp;", "&")
-                .trimEnd(',', ';', ')', ']', '"', '\'')
-            if (isBlockedUrl(cleanAbyss)) return
-
-            try {
-                val res = app.get(
-                    cleanAbyss,
-                    referer = data,
-                    headers = browserHeaders + mapOf("Referer" to data)
-                )
-                val body = res.text
-                val abyssDoc = res.document
-
-                abyssDoc.select("source[src], video[src], iframe[src]").forEach { el ->
-                    val nestedUrl = el.attr("abs:src").ifBlank { el.attr("src") }
-                    if (nestedUrl.isNotBlank() && !isBlockedUrl(nestedUrl)) {
-                        val lowerNested = nestedUrl.lowercase()
-                        if (lowerNested.contains(".m3u8") || lowerNested.contains(".mp4")) {
-                            emitDirectStream(nestedUrl, "$label (Abyss)", cleanAbyss)
-                        } else if (nestedUrl != cleanAbyss && addedUrls.add(nestedUrl)) {
-                            if (loadExtractor(nestedUrl, cleanAbyss, subtitleCallback, callback)) {
-                                found = true
-                            }
-                        }
-                    }
-                }
-
-                Regex("""https?://[^\s"'<>\\)]+(?:\.m3u8|\.mp4)[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
-                    .findAll(body)
-                    .map { it.value.replace("\\/", "/") }
-                    .distinct()
-                    .forEach { streamUrl ->
-                        emitDirectStream(streamUrl, "$label (Abyss)", cleanAbyss)
-                    }
-
-                Regex("""[A-Za-z0-9+/=]{24,}""")
-                    .findAll(body)
-                    .mapNotNull { match -> decodeBase64Safe(match.value) }
-                    .forEach { decoded ->
-                        Regex("""https?://[^\s"'<>\\)]+(?:\.m3u8|\.mp4|http)[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
-                            .findAll(decoded)
-                            .map { it.value.replace("\\/", "/") }
-                            .forEach { decodedUrl ->
-                                if (decodedUrl.contains(".m3u8", true) || decodedUrl.contains(".mp4", true)) {
-                                    emitDirectStream(decodedUrl, "$label (Abyss)", cleanAbyss)
-                                }
-                            }
-                    }
-            } catch (_: Exception) {
-                // Hayaan ang susunod na hakbang
-            }
-
-            if (addedUrls.add("extractor:$cleanAbyss")) {
-                if (loadExtractor(cleanAbyss, data, subtitleCallback, callback)) {
-                    found = true
-                }
-            }
-        }
-
-        suspend fun emitOrExtract(rawUrl: String, label: String = this.name) {
-            val cleanUrl = fixUrl(rawUrl.trim())
-                .replace("\\/", "/")
-                .replace("&amp;", "&")
-                .trimEnd(',', ';', ')', ']', '"', '\'')
-            if (isBlockedUrl(cleanUrl)) return
-
-            val lower = cleanUrl.lowercase()
-            if (lower.contains(".m3u8") || lower.contains(".mp4")) {
-                emitDirectStream(cleanUrl, label, data)
-            } else if (lower.contains("abysscdn")) {
-                if (addedUrls.add("abyss:$cleanUrl")) {
-                    resolveAbyssCdn(cleanUrl, label)
-                }
-            } else if (addedUrls.add(cleanUrl)) {
-                if (loadExtractor(cleanUrl, data, subtitleCallback, callback)) {
-                    found = true
-                }
-            }
-        }
-
-        // 1. Unahin ang direktang player iframe/video/source sa #playex / .playex / .play-box-iframe
-        doc.select(
-            "#playex .playex .play-box-iframe iframe, #playex .playex iframe, #playex iframe, .play-box-iframe iframe, #playex video source, #playex video, .play-box-iframe source, iframe, embed, video, source"
-        ).forEach { el ->
-            val raw = el.attr("abs:src")
-                .ifBlank { el.attr("abs:data-src") }
-                .ifBlank { el.attr("abs:data-url") }
-                .ifBlank { el.attr("abs:data-lazy-src") }
-                .ifBlank { el.attr("src") }
-                .ifBlank { el.attr("data-src") }
-                .ifBlank { el.attr("data-url") }
-            if (raw.isNotBlank()) {
-                val optionId = el.parents().firstOrNull { it.id().startsWith("option-") }?.id()
-                emitOrExtract(raw, extractServerLabel(doc, optionId))
-            }
-        }
-
-        // 2. Tingnan ang mga data-* attributes sa player/embed elements
-        doc.select("[data-src], [data-url], [data-link], [data-embed], [data-player]").forEach { el ->
-            val raw = el.attr("abs:data-src")
-                .ifBlank { el.attr("abs:data-url") }
-                .ifBlank { el.attr("abs:data-link") }
-                .ifBlank { el.attr("abs:data-embed") }
-                .ifBlank { el.attr("abs:data-player") }
-            if (raw.isNotBlank()) {
-                emitOrExtract(raw)
-            }
-        }
-
-        // 3. Fallback regex para sa mga direct .mp4 / .m3u8 / abysscdn / embed URLs sa HTML
-        Regex(
-            """https?://[^\s"'<>\\)]+(?:\.m3u8|\.mp4|abysscdn|embed|player|stream)[^\s"'<>\\)]*""",
-            RegexOption.IGNORE_CASE
-        )
-            .findAll(rawHtml)
-            .map { it.value.replace("\\/", "/") }
-            .distinct()
-            .forEach { mediaUrl ->
-                emitOrExtract(mediaUrl)
-            }
 
         return found
     }
