@@ -331,6 +331,80 @@ class SenpaiTambayanProvider : MainAPI() {
                             }
                         )
                         found = true
+                    } else if (videoUrl.contains("blogger.com/video.g", ignoreCase = true)) {
+                        val response = try {
+                            app.get(
+                                videoUrl,
+                                referer = "$mainUrl/",
+                                headers = browserHeaders + mapOf(
+                                    "Referer" to "$mainUrl/",
+                                    "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                                )
+                            )
+                        } catch (_: Exception) {
+                            null
+                        }
+
+                        val body = response?.text.orEmpty()
+                        val decodedBody = body
+                            .replace("&quot;", "\"")
+                            .replace("&#39;", "'")
+                            .replace("&amp;", "&")
+                            .replace("\\\"", "\"")
+                            .replace("\\u003d", "=")
+                            .replace("\\u0026", "&")
+                            .replace("\\u002F", "/")
+                            .replace("\\/", "/")
+
+                        val playbackMatches = Regex(
+                            """https?://[^"'\s<>\\]+googlevideo\.com/videoplayback[^"'\s<>\\]*""",
+                            RegexOption.IGNORE_CASE
+                        )
+                            .findAll(decodedBody)
+                            .map { it.value.trim().trimEnd('"', '\'', ',', ';', ')', ']', '\\') }
+                            .filter { it.contains("googlevideo.com/videoplayback", ignoreCase = true) }
+                            .distinct()
+                            .toList()
+
+                        if (playbackMatches.isNotEmpty()) {
+                            for (streamUrl in playbackMatches) {
+                                if (addedUrls.add(streamUrl)) {
+                                    val qualityLabel = Regex("""[?&]itag=(\d+)""")
+                                        .find(streamUrl)?.groupValues?.get(1)?.let { itag ->
+                                            when (itag) {
+                                                "35" -> "480p"
+                                                "18", "34" -> "360p"
+                                                "5" -> "240p"
+                                                "13" -> "144p"
+                                                else -> "itag $itag"
+                                            }
+                                        } ?: "Auto"
+
+                                    callback.invoke(
+                                        newExtractorLink(
+                                            source = this.name,
+                                            name = "${this.name} - $epLabel ($serverLabel · $qualityLabel)",
+                                            url = streamUrl,
+                                            type = ExtractorLinkType.VIDEO
+                                        ) {
+                                            this.referer = "https://www.blogger.com/"
+                                            this.quality = Qualities.Unknown.value
+                                        }
+                                    )
+                                    found = true
+                                }
+                            }
+                        } else {
+                            val extracted = loadExtractor(
+                                url = videoUrl,
+                                referer = "$mainUrl/",
+                                subtitleCallback = subtitleCallback,
+                                callback = callback
+                            )
+                            if (extracted) {
+                                found = true
+                            }
+                        }
                     } else {
                         val extracted = loadExtractor(
                             url = videoUrl,
@@ -340,49 +414,6 @@ class SenpaiTambayanProvider : MainAPI() {
                         )
                         if (extracted) {
                             found = true
-                        } else {
-                            val body = try {
-                                app.get(
-                                    videoUrl,
-                                    referer = cleanUrl,
-                                    headers = browserHeaders + ("Referer" to "https://www.senpaitambayan.online/")
-                                ).text
-                            } catch (_: Exception) {
-                                ""
-                            }
-
-                            val unescapedBody = body
-                                .replace("\\u003d", "=")
-                                .replace("\\u0026", "&")
-                                .replace("\\/", "/")
-                                .replace("&amp;", "&")
-
-                            val streamMatches = Regex(
-                                """https?://[^\s"'<>\\]+(?:googlevideo\.com|blogger\.com|\.mp4|\.m3u8)[^\s"'<>\\]*""",
-                                RegexOption.IGNORE_CASE
-                            )
-                                .findAll(unescapedBody)
-                                .map { it.value.trim().trimEnd('"', '\'', ',', ';', ')', ']') }
-                                .filter { !isStaticImageLink(it) && !it.contains("video.g?token=", ignoreCase = true) }
-                                .distinct()
-
-                            for (streamUrl in streamMatches) {
-                                if (addedUrls.add(streamUrl)) {
-                                    val isM3u8 = streamUrl.contains(".m3u8", ignoreCase = true)
-                                    callback.invoke(
-                                        newExtractorLink(
-                                            source = this.name,
-                                            name = "${this.name} - $epLabel ($serverLabel)",
-                                            url = streamUrl,
-                                            type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                                        ) {
-                                            this.referer = videoUrl
-                                            this.quality = Qualities.Unknown.value
-                                        }
-                                    )
-                                    found = true
-                                }
-                            }
                         }
                     }
                 }
