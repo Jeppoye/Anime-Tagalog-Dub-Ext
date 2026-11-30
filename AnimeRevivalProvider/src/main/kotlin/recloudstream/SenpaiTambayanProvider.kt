@@ -97,7 +97,8 @@ class SenpaiTambayanProvider : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val doc = app.get(url, headers = browserHeaders).document
+        val cleanUrl = url.substringBefore("#")
+        val doc = app.get(cleanUrl, headers = browserHeaders).document
         val rawTitle = doc.selectFirst("h1, h2.post-title, .entry-title")?.text()?.trim()
             ?.ifBlank { doc.title().substringBefore(" - ").trim() }
             ?: name
@@ -107,111 +108,135 @@ class SenpaiTambayanProvider : MainAPI() {
             ?.ifBlank { doc.selectFirst(".post-body img, .entry-content img, img")?.attr("abs:src")?.trim() }
         val plot = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
 
-        doc.select(
-            "nav, header, footer, aside, .sidebar, .widget, .dt_mainmeta, .related, .recommended, .popular, .menu, #arc"
-        ).remove()
+        val selectOptions = doc.select("#episode-select option")
 
-        val gridElements = doc.select(
-            "#seasons .se-a a[href*=\"/episodes/\"], #serie_contenido1 a[href*=\"/episodes/\"], #myUL a[href], .series-chapterlist a[href], .ep-item a[href]"
-        )
+        val parsedEpisodes = if (selectOptions.isNotEmpty()) {
+            selectOptions.mapIndexedNotNull { index, option ->
+                val rawLabel = option.text().trim()
+                val valAttr = option.attr("value").trim()
+                val epNum = Regex("""(\d+)""").find(rawLabel)?.groupValues?.get(1)?.toIntOrNull()
+                    ?: valAttr.toIntOrNull()
+                    ?: (index + 1)
+                val epName = if (rawLabel.isNotBlank()) rawLabel else "Episode $epNum"
+                val epDataUrl = "$cleanUrl#ep=${index + 1}"
 
-        val parsedEpisodes = if (gridElements.isNotEmpty()) {
-            gridElements.mapNotNull { el ->
-                val epUrl = el.attr("abs:href").trim()
-                val epText = el.text().trim()
-                if (epUrl.isBlank() || !epUrl.startsWith("http")) return@mapNotNull null
-
-                val epNum = epText.toIntOrNull()
-                val epName = when {
-                    epNum != null -> "Episode $epNum"
-                    epText.isNotBlank() -> epText
-                    else -> {
-                        val match = Regex("""(\d+)x(\d+)/?$""").find(epUrl)
-                        if (match != null) "Episode ${match.groupValues[2].toIntOrNull() ?: match.groupValues[2]}"
-                        else "Episode"
-                    }
-                }
-
-                newEpisode(epUrl) {
+                newEpisode(epDataUrl) {
                     this.name = epName
                     this.episode = epNum
                 }
             }.distinctBy { it.data }
         } else {
-            val contentRoot = doc.selectFirst(
-                ".entry-content, .post-body, .episode-list, .ep-list, .episodes, article, main"
-            ) ?: doc
+            doc.select(
+                "nav, header, footer, aside, .sidebar, .widget, .dt_mainmeta, .related, .recommended, .popular, .menu, #arc"
+            ).remove()
 
-            val blockedKeywords = listOf(
-                "download", "other", "opening", "ending",
-                "soundtrack", "sound track", "sound trip",
-                "random videos", "requests", "register",
-                "account", "tv shows", "ost",
-                "report dead links", "tv tokyo", "updated", "chatbox"
+            val gridElements = doc.select(
+                "#seasons .se-a a[href*=\"/episodes/\"], #serie_contenido1 a[href*=\"/episodes/\"], #myUL a[href], .series-chapterlist a[href], .ep-item a[href]"
             )
 
-            val seriesKeywords = title.lowercase()
-                .split(Regex("""\W+"""))
-                .filter { it.length >= 4 && it !in setOf("anime", "series", "movie", "movies", "tagalog", "dub", "dubbed") }
+            if (gridElements.isNotEmpty()) {
+                gridElements.mapNotNull { el ->
+                    val epUrl = el.attr("abs:href").trim()
+                    val epText = el.text().trim()
+                    if (epUrl.isBlank() || !epUrl.startsWith("http")) return@mapNotNull null
 
-            contentRoot.select("a[href]").mapNotNull { el ->
-                val epUrl = el.attr("abs:href").trim()
-                val epName = el.text().trim()
-                val lowerUrl = epUrl.lowercase()
-                val lowerName = epName.lowercase()
+                    val epNum = epText.toIntOrNull()
+                        ?: Regex("""(\d+)""").find(epText)?.groupValues?.get(1)?.toIntOrNull()
+                    val epName = when {
+                        epNum != null && epText.toIntOrNull() != null -> "Episode $epNum"
+                        epText.isNotBlank() -> epText
+                        else -> {
+                            val match = Regex("""(\d+)x(\d+)/?$""").find(epUrl)
+                            if (match != null) "Episode ${match.groupValues[2].toIntOrNull() ?: match.groupValues[2]}"
+                            else "Episode"
+                        }
+                    }
 
-                val isJunkName = epName.isBlank() ||
-                    epName.length <= 1 ||
-                    blockedKeywords.any { lowerName.contains(it) }
-
-                val looksLikeOtherSeries = lowerName.contains("tagalog") &&
-                    !lowerName.contains("episode") &&
-                    !Regex("""\bep\.?\s*\d+""", RegexOption.IGNORE_CASE).containsMatchIn(lowerName) &&
-                    seriesKeywords.isNotEmpty() &&
-                    seriesKeywords.none { lowerName.contains(it) }
-
-                val isNonEpisode = isJunkName ||
-                    looksLikeOtherSeries ||
-                    lowerUrl.contains("download") ||
-                    lowerUrl.contains("soundtrack") ||
-                    lowerUrl.contains("sound-trip") ||
-                    lowerUrl.contains("opening") ||
-                    lowerUrl.contains("ending") ||
-                    lowerUrl.contains("register") ||
-                    lowerUrl.contains("tv-shows")
-
-                val isBlocked = epUrl == url ||
-                    epUrl == "$mainUrl/" ||
-                    lowerUrl.contains("/category/") ||
-                    lowerUrl.contains("/tag/") ||
-                    lowerUrl.contains("/page/") ||
-                    lowerName == "home" ||
-                    lowerName.contains("anime movies") ||
-                    lowerName.contains("anime series") ||
-                    lowerName.contains("contact") ||
-                    lowerName.contains("privacy") ||
-                    lowerName.contains("dmca") ||
-                    isNonEpisode
-
-                if (epUrl.startsWith("http") && !isBlocked) {
                     newEpisode(epUrl) {
                         this.name = epName
+                        this.episode = epNum
                     }
-                } else {
-                    null
-                }
-            }.distinctBy { it.data }
+                }.distinctBy { it.data }
+            } else {
+                val contentRoot = doc.selectFirst(
+                    ".entry-content, .post-body, .episode-list, .ep-list, .episodes, article, main"
+                ) ?: doc
+
+                val blockedKeywords = listOf(
+                    "download", "other", "opening", "ending",
+                    "soundtrack", "sound track", "sound trip",
+                    "random videos", "requests", "register",
+                    "account", "tv shows", "ost",
+                    "report dead links", "tv tokyo", "updated", "chatbox"
+                )
+
+                val seriesKeywords = title.lowercase()
+                    .split(Regex("""\W+"""))
+                    .filter { it.length >= 4 && it !in setOf("anime", "series", "movie", "movies", "tagalog", "dub", "dubbed") }
+
+                contentRoot.select("a[href]").mapNotNull { el ->
+                    val epUrl = el.attr("abs:href").trim()
+                    val epName = el.text().trim()
+                    val lowerUrl = epUrl.lowercase()
+                    val lowerName = epName.lowercase()
+
+                    val isJunkName = epName.isBlank() ||
+                        epName.length <= 1 ||
+                        blockedKeywords.any { lowerName.contains(it) }
+
+                    val looksLikeOtherSeries = lowerName.contains("tagalog") &&
+                        !lowerName.contains("episode") &&
+                        !Regex("""\bep\.?\s*\d+""", RegexOption.IGNORE_CASE).containsMatchIn(lowerName) &&
+                        seriesKeywords.isNotEmpty() &&
+                        seriesKeywords.none { lowerName.contains(it) }
+
+                    val isNonEpisode = isJunkName ||
+                        looksLikeOtherSeries ||
+                        lowerUrl.contains("download") ||
+                        lowerUrl.contains("soundtrack") ||
+                        lowerUrl.contains("sound-trip") ||
+                        lowerUrl.contains("opening") ||
+                        lowerUrl.contains("ending") ||
+                        lowerUrl.contains("register") ||
+                        lowerUrl.contains("tv-shows")
+
+                    val isBlocked = epUrl == cleanUrl ||
+                        epUrl == "$mainUrl/" ||
+                        lowerUrl.contains("/category/") ||
+                        lowerUrl.contains("/tag/") ||
+                        lowerUrl.contains("/page/") ||
+                        lowerName == "home" ||
+                        lowerName.contains("anime movies") ||
+                        lowerName.contains("anime series") ||
+                        lowerName.contains("contact") ||
+                        lowerName.contains("privacy") ||
+                        lowerName.contains("dmca") ||
+                        isNonEpisode
+
+                    if (epUrl.startsWith("http") && !isBlocked) {
+                        val epNum = Regex("""\b(?:episode|ep\.?)\s*(\d+)\b""", RegexOption.IGNORE_CASE)
+                            .find(epName)?.groupValues?.get(1)?.toIntOrNull()
+                        newEpisode(epUrl) {
+                            this.name = epName
+                            this.episode = epNum
+                        }
+                    } else {
+                        null
+                    }
+                }.distinctBy { it.data }
+            }
         }
 
         val episodes = parsedEpisodes.ifEmpty {
             listOf(
-                newEpisode(url) {
+                newEpisode(cleanUrl) {
                     this.name = title
+                    this.episode = 1
                 }
             )
         }
 
-        return newAnimeLoadResponse(rawTitle, url, TvType.Anime) {
+        return newAnimeLoadResponse(rawTitle, cleanUrl, TvType.Anime) {
             this.posterUrl = poster
             this.plot = plot
             this.episodes = mutableMapOf(DubStatus.None to episodes)
@@ -244,11 +269,22 @@ class SenpaiTambayanProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val doc = app.get(data, headers = browserHeaders).document
+        val cleanUrl = data.substringBefore("#")
+        val targetIndex = Regex("""[#&?]ep=(\d+)""", RegexOption.IGNORE_CASE)
+            .find(data)?.groupValues?.get(1)?.toIntOrNull()
+
+        val doc = app.get(cleanUrl, headers = browserHeaders).document
+        val options = doc.select("#episode-select option")
+        val targetOptions = if (targetIndex != null && targetIndex >= 1 && targetIndex <= options.size) {
+            listOf(options[targetIndex - 1])
+        } else {
+            options.toList()
+        }
+
         val addedUrls = mutableSetOf<String>()
         var found = false
 
-        doc.select("#episode-select option").forEach { option ->
+        targetOptions.forEach { option ->
             val epLabel = option.text().trim().ifEmpty { "Episode ${option.attr("value").trim()}" }
             val videoUrl = option.attr("data-server2")
                 .trim()
@@ -271,7 +307,7 @@ class SenpaiTambayanProvider : MainAPI() {
                             ExtractorLinkType.VIDEO
                         }
                     ) {
-                        this.referer = data
+                        this.referer = cleanUrl
                         this.quality = Qualities.Unknown.value
                     }
                 )
